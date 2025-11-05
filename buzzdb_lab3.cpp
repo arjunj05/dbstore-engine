@@ -691,9 +691,30 @@ class BTree {
 
         /// Constructor.
         BTree(BufferManager &buffer_manager): buffer_manager(buffer_manager){
-            // TODO
-            // (Hint: For Test 12, your reconstruction logic should trace parent relationships upward consistently.)
+            // Reconstruction logic for Test 12:
+            // Scan pages in the storage to find existing nodes and detect the root
+            // (node with parent_node_id == INVALID_VALUE). Also set next_page_id to
+            // (max seen node_id) + 1 so we don't overwrite existing pages.
+            root = std::nullopt;
+            uint64_t max_node_id = 0;
             next_page_id = 1;
+
+            // BufferManager exposes getNumPages(). Iterate pages and inspect node headers.
+            size_t num_pages = buffer_manager.getNumPages();
+            for (PageID pid = 1; pid < static_cast<PageID>(num_pages); ++pid) {
+                SlottedPage& p = buffer_manager.fix_page(pid);
+                auto* n = reinterpret_cast<Node*>(p.page_data.get());
+                // Treat node as present when node_id is non-zero
+                if (n->node_id != 0) {
+                    if (n->node_id > max_node_id) max_node_id = n->node_id;
+                    if (n->parent_node_id == INVALID_VALUE) {
+                        root = n->node_id;
+                    }
+                }
+            }
+
+            if (max_node_id > 0) next_page_id = max_node_id + 1;
+            else next_page_id = 1;
         }
 
         /// Lookup an entry in the tree.
@@ -992,11 +1013,21 @@ class BTree {
                     parent->keys[pos] = midKey;
 
                     // Shift children and attach right at pos+1
+                    // Debug: snapshot before shifting children
+                    std::cerr << "DEBUG pre-insert parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " right_pid=" << right_pid << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
+
                     for (size_t i = parent->count; i > pos + 1; --i) {
                         parent->children[i] = parent->children[i - 1];
                     }
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
+
+                    // Debug: snapshot after insertion
+                    std::cerr << "DEBUG post-insert parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
 
                     // Debug: show parent children after insertion
                     std::cerr << "DEBUG insert parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
@@ -1029,6 +1060,10 @@ class BTree {
         // Allocate a fresh page for a node and zero its contents to avoid stale data
         PageID allocate_node_page() {
             PageID pid = static_cast<PageID>(next_page_id++);
+            // Ensure storage file contains this page_id (extend if necessary)
+            while (pid >= static_cast<PageID>(buffer_manager.getNumPages())) {
+                buffer_manager.extend();
+            }
             SlottedPage& p = buffer_manager.fix_page(pid);
             std::memset(p.page_data.get(), 0, PAGE_SIZE);
             // Initialize node header to safe defaults
@@ -1131,11 +1166,21 @@ class BTree {
                     parent->keys[pos] = midKey;
 
                     // Shift children and insert right at pos+1
+                    // Debug: snapshot before shifting children
+                    std::cerr << "DEBUG pre-splitNode(leaf) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " right_pid=" << right_pid << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
+
                     for (size_t i = parent->count; i > pos + 1; --i) {
                         parent->children[i] = parent->children[i - 1];
                     }
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
+
+                    // Debug: snapshot after insertion
+                    std::cerr << "DEBUG post-splitNode(leaf) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
 
                     // Debug: show parent children after insertion
                     std::cerr << "DEBUG splitNode(leaf) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
@@ -1258,11 +1303,21 @@ class BTree {
                     parent->keys[pos] = midKey;
 
                     // Shift children and insert right at pos+1
+                    // Debug: snapshot before shifting children
+                    std::cerr << "DEBUG pre-splitNode(inner) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " right_pid=" << right_pid << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
+
                     for (size_t i = parent->count; i > pos + 1; --i) {
                         parent->children[i] = parent->children[i - 1];
                     }
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
+
+                    // Debug: snapshot after insertion
+                    std::cerr << "DEBUG post-splitNode(inner) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
 
                         // Debug: show parent children after insertion
                         std::cerr << "DEBUG splitNode(inner) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
