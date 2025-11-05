@@ -556,7 +556,7 @@ class BTree {
         struct InnerNode: public Node {
             /// The capacity of a node.
             /// TODO think about the capacity that the nodes have.
-            static constexpr uint32_t kCapacity = 42;
+            static constexpr uint32_t kCapacity = 5;
 
             /// The keys.
             KeyT keys[kCapacity - 1];
@@ -610,7 +610,7 @@ class BTree {
         struct LeafNode: public Node {
             /// The capacity of a node.
             /// TODO think about the capacity that the nodes have.
-            static constexpr uint32_t kCapacity = 42;
+            static constexpr uint32_t kCapacity = 5;
 
             /// The keys.
             KeyT keys[kCapacity];
@@ -819,7 +819,7 @@ class BTree {
             // 1) Descend to leaf, remembering parent PageIDs
             using BT = BTree<KeyT, ValueT, ComparatorT, PageSize>;
             if (!root.has_value()) {
-                PageID pid = static_cast<PageID>(next_page_id++);
+                PageID pid = allocate_node_page();
                 SlottedPage &page = buffer_manager.fix_page(pid);
                 auto *leaf = reinterpret_cast<typename BT::LeafNode*>(page.page_data.get());
 
@@ -905,7 +905,7 @@ class BTree {
                 const uint16_t r_cnt = static_cast<uint16_t>(total - mid);
 
                 // Allocate and init right leaf
-                PageID right_pid = static_cast<PageID>(next_page_id++);
+                PageID right_pid = allocate_node_page();
                 SlottedPage& rpage = buffer_manager.fix_page(right_pid);
                 auto* right = reinterpret_cast<typename BT::LeafNode*>(rpage.page_data.get());
 
@@ -939,7 +939,7 @@ class BTree {
                 // Push separator to parent (split parent if needed)
                 if (path.empty()) {
                     // Create a new root internal
-                    PageID root_pid = static_cast<PageID>(next_page_id++);
+                    PageID root_pid = allocate_node_page();
                     SlottedPage& r2 = buffer_manager.fix_page(root_pid);
                     auto* newRoot = reinterpret_cast<typename BT::InnerNode*>(r2.page_data.get());
 
@@ -966,8 +966,19 @@ class BTree {
                     PageID parent_pid = static_cast<PageID>(path.back());
                     path.pop_back();
 
-                    SlottedPage& ppage = buffer_manager.fix_page(parent_pid);
-                    auto* parent = reinterpret_cast<typename BT::InnerNode*>(ppage.page_data.get());
+                    SlottedPage* ppage_ptr = &buffer_manager.fix_page(parent_pid);
+                    auto* parent = reinterpret_cast<typename BT::InnerNode*>(ppage_ptr->page_data.get());
+
+                    // If parent is full, split it first to make room (may change parent_pid)
+                    if (parent->count == InnerNode::kCapacity) {
+                        splitNode(path, parent_pid);
+                        // After splitting, the parent of the left leaf may have changed.
+                        SlottedPage& npageL = buffer_manager.fix_page(static_cast<PageID>(leaf->node_id));
+                        auto* lptr = reinterpret_cast<typename BT::LeafNode*>(npageL.page_data.get());
+                        parent_pid = static_cast<PageID>(lptr->parent_node_id);
+                        ppage_ptr = &buffer_manager.fix_page(parent_pid);
+                        parent = reinterpret_cast<typename BT::InnerNode*>(ppage_ptr->page_data.get());
+                    }
 
                     size_t nkeys = (parent->count > 0) ? (parent->count - 1) : 0;
                     size_t pos = static_cast<size_t>(
@@ -986,6 +997,11 @@ class BTree {
                     }
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
+
+                    // Debug: show parent children after insertion
+                    std::cerr << "DEBUG insert parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
 
                     buffer_manager.flushPage(parent_pid);
 
@@ -1010,6 +1026,20 @@ class BTree {
         }
     private:
         //void splitNode(std::vector<std::shared_ptr<Node>> path, std::shared_ptr<Node> node) {
+        // Allocate a fresh page for a node and zero its contents to avoid stale data
+        PageID allocate_node_page() {
+            PageID pid = static_cast<PageID>(next_page_id++);
+            SlottedPage& p = buffer_manager.fix_page(pid);
+            std::memset(p.page_data.get(), 0, PAGE_SIZE);
+            // Initialize node header to safe defaults
+            auto* n = reinterpret_cast<Node*>(p.page_data.get());
+            n->node_id = pid;
+            n->parent_node_id = INVALID_VALUE;
+            n->level = 0;
+            n->count = 0;
+            buffer_manager.flushPage(pid);
+            return pid;
+        }
         void splitNode(std::vector<uint64_t>& parent_path, uint64_t node_pid) {
             // TODO
             // HINT: Split a full node into two, redistribute keys (and children/values) and propagate
@@ -1029,7 +1059,7 @@ class BTree {
                 const uint16_t r_count   = static_cast<uint16_t>(old_count - mid);
 
                 // Allocate right leaf
-                PageID right_pid = static_cast<PageID>(next_page_id++);
+                PageID right_pid = allocate_node_page();
                 SlottedPage& rpage = buffer_manager.fix_page(right_pid);
                 auto* right = reinterpret_cast<LeafNode*>(rpage.page_data.get());
 
@@ -1057,7 +1087,7 @@ class BTree {
 
                 // Insert into parent or create new root
                 if (parent_path.empty()) {
-                    PageID root_pid = static_cast<PageID>(next_page_id++);
+                    PageID root_pid = allocate_node_page();
                     SlottedPage& rpage2 = buffer_manager.fix_page(root_pid);
                     auto* newRoot = reinterpret_cast<InnerNode*>(rpage2.page_data.get());
 
@@ -1107,6 +1137,11 @@ class BTree {
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
 
+                    // Debug: show parent children after insertion
+                    std::cerr << "DEBUG splitNode(leaf) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                    for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                    std::cerr << "\n";
+
                     buffer_manager.flushPage(parent_pid);
 
                     if (parent->count > InnerNode::kCapacity) {
@@ -1125,7 +1160,7 @@ class BTree {
                 const KeyT     midKey       = left->keys[midKeyIdx];
 
                 // Allocate right internal
-                PageID right_pid = static_cast<PageID>(next_page_id++);
+                PageID right_pid = allocate_node_page();
                 SlottedPage& rpage = buffer_manager.fix_page(right_pid);
                 auto* right = reinterpret_cast<InnerNode*>(rpage.page_data.get());
 
@@ -1166,7 +1201,7 @@ class BTree {
 
                 // Insert into parent or create new root
                 if (parent_path.empty()) {
-                    PageID root_pid = static_cast<PageID>(next_page_id++);
+                    PageID root_pid = allocate_node_page();
                     SlottedPage& rpage2 = buffer_manager.fix_page(root_pid);
                     auto* newRoot = reinterpret_cast<InnerNode*>(rpage2.page_data.get());
 
@@ -1188,38 +1223,54 @@ class BTree {
                     root = root_pid;
                     return;
                 } else {
-                    // Insert (midKey, right_pid) into parent
                     PageID parent_pid = static_cast<PageID>(parent_path.back());
                     parent_path.pop_back();
 
+                    // If parent is full, split it FIRST to make room.
+                    {
+                        SlottedPage& ppg_check = buffer_manager.fix_page(parent_pid);
+                        auto* pcheck = reinterpret_cast<InnerNode*>(ppg_check.page_data.get());
+                        if (pcheck->count == InnerNode::kCapacity) {
+                            // Split the parent; this will promote a key to the grandparent.
+                            splitNode(parent_path, parent_pid);
+
+                            // After split, the leaf's parent may have changed (new root, etc.).
+                            // Re-read parent via the leaf's current parent pointer.
+                            SlottedPage& npageL = buffer_manager.fix_page(static_cast<PageID>(left->node_id));
+                            auto* lptr = reinterpret_cast<LeafNode*>(npageL.page_data.get());
+                            parent_pid = static_cast<PageID>(lptr->parent_node_id);
+                        }
+                    }
+
+                    // Now parent has room; do the normal insert of (midKey, right_pid).
                     SlottedPage& ppage = buffer_manager.fix_page(parent_pid);
                     auto* parent = reinterpret_cast<InnerNode*>(ppage.page_data.get());
 
                     size_t nkeys = (parent->count > 0) ? (parent->count - 1) : 0;
-
                     size_t pos = static_cast<size_t>(
                         std::upper_bound(parent->keys, parent->keys + nkeys, midKey, comp) - parent->keys
                     );
 
-                    // Shift keys to open slot at pos
+                    // Shift keys (now safe: nkeys <= capacity-2)
                     for (size_t i = nkeys; i > pos; --i) {
                         parent->keys[i] = parent->keys[i - 1];
                     }
                     parent->keys[pos] = midKey;
 
-                    // Shift children and place right at pos+1
+                    // Shift children and insert right at pos+1
                     for (size_t i = parent->count; i > pos + 1; --i) {
                         parent->children[i] = parent->children[i - 1];
                     }
                     parent->children[pos + 1] = right_pid;
                     ++parent->count;
 
-                    buffer_manager.flushPage(parent_pid);
+                        // Debug: show parent children after insertion
+                        std::cerr << "DEBUG splitNode(inner) parent pid=" << parent_pid << " pos=" << pos << " count=" << parent->count << " children[:10]=";
+                        for (size_t ci = 0; ci < parent->count && ci < 10; ++ci) std::cerr << parent->children[ci] << " ";
+                        std::cerr << "\n";
 
-                    // Cascade if parent overflows
-                    if (parent->count > InnerNode::kCapacity) {
-                        splitNode(parent_path, parent_pid);
-                    }
+                        buffer_manager.flushPage(parent_pid);
+
                     return;
                 }
             }
@@ -1420,6 +1471,83 @@ int main(int argc, char* argv[]) {
         }
 
         // Lookup all values
+        // Debug dump: print root and leftmost leaf after bulk insert (temporary)
+        {
+            if (tree.root.has_value()) {
+                PageID root_pid = static_cast<PageID>(tree.root.value());
+                SlottedPage* rp = &buffer_manager.fix_page(root_pid);
+                auto* rn = reinterpret_cast<BTree::Node*>(rp->page_data.get());
+                std::cerr << "DEBUG root pid=" << root_pid << " is_leaf=" << rn->is_leaf() << " level=" << rn->level << " count=" << rn->count << "\n";
+
+                    // Print root's immediate children (if any)
+                    if (!rn->is_leaf()) {
+                        auto* rinner = reinterpret_cast<BTree::InnerNode*>(rn);
+                        size_t child_count = rinner->count;
+                        std::cerr << "DEBUG root children: ";
+                        for (size_t ci = 0; ci < child_count; ++ci) {
+                            PageID cpid = static_cast<PageID>(rinner->children[ci]);
+                            SlottedPage* cpage = &buffer_manager.fix_page(cpid);
+                            auto* cnode = reinterpret_cast<BTree::Node*>(cpage->page_data.get());
+                            std::cerr << "[pid=" << cpid << " leaf=" << cnode->is_leaf() << " cnt=" << cnode->count << "] ";
+                        }
+                        std::cerr << "\n";
+
+                        for (size_t ci = 0; ci < child_count; ++ci) {
+                            PageID cpid = static_cast<PageID>(rinner->children[ci]);
+                            SlottedPage* cpage = &buffer_manager.fix_page(cpid);
+                            auto* cnode = reinterpret_cast<BTree::Node*>(cpage->page_data.get());
+                            if (!cnode->is_leaf()) {
+                                auto* inner2 = reinterpret_cast<BTree::InnerNode*>(cnode);
+                                std::cerr << "  child inner pid=" << cpid << " children: ";
+                                size_t cc = inner2->count;
+                                for (size_t j = 0; j < cc && j < 10; ++j) std::cerr << inner2->children[j] << " ";
+                                std::cerr << "\n";
+                            }
+                        }
+                        std::cerr << "\n";
+                    }
+
+                // traverse to leftmost leaf
+                auto* curNode = rn;
+                PageID curPid = root_pid;
+                while (!curNode->is_leaf()) {
+                    auto* in = reinterpret_cast<BTree::InnerNode*>(curNode);
+                    curPid = static_cast<PageID>(in->children[0]);
+                    SlottedPage* p = &buffer_manager.fix_page(curPid);
+                    curNode = reinterpret_cast<BTree::Node*>(p->page_data.get());
+                }
+                auto* cleaf = reinterpret_cast<BTree::LeafNode*>(curNode);
+                std::cerr << "DEBUG leftmost leaf pid=" << curPid << " count=" << cleaf->count << " keys:";
+                for (size_t ii = 0; ii < cleaf->count && ii < 10; ++ii) std::cerr << cleaf->keys[ii] << " ";
+                std::cerr << "\n";
+            }
+        }
+
+        // Detailed traversal debug for key 0
+        if (tree.root.has_value()) {
+            PageID nodeId = static_cast<PageID>(tree.root.value());
+            SlottedPage* cpage = &buffer_manager.fix_page(nodeId);
+            auto* cnode = reinterpret_cast<BTree::Node*>(cpage->page_data.get());
+            size_t depth = 0;
+            uint64_t dbgKey = 0;
+            while (!cnode->is_leaf()) {
+                auto* in = reinterpret_cast<BTree::InnerNode*>(cnode);
+                size_t nkeys = (in->count > 0) ? (in->count - 1) : 0;
+                std::cerr << "TRACE depth=" << depth << " inner pid=" << nodeId << " count=" << in->count << " keys:";
+                for (size_t k = 0; k < nkeys && k < 10; ++k) std::cerr << in->keys[k] << " ";
+                size_t idx = in->find_child_index(dbgKey);
+                std::cerr << " -> idx=" << idx;
+                PageID next = static_cast<PageID>(in->children[idx]);
+                std::cerr << " child_pid=" << next << "\n";
+                nodeId = next;
+                cpage = &buffer_manager.fix_page(nodeId);
+                cnode = reinterpret_cast<BTree::Node*>(cpage->page_data.get());
+                ++depth;
+            }
+            auto* ldbg = reinterpret_cast<BTree::LeafNode*>(cnode);
+            std::cerr << "TRACE reached leaf pid=" << nodeId << " count=" << ldbg->count << "\n";
+        }
+
         for (auto i = 0ul; i < n; ++i) {
             auto v = tree.lookup(i);
             ASSERT_WITH_MESSAGE(v.has_value(), "key=" + std::to_string(i) + " is missing");
